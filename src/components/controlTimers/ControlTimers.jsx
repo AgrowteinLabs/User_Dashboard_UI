@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogTitle,
@@ -64,6 +64,35 @@ const getTodayDateString = () => {
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+};
+
+const generateObjectId = () => {
+  const timestamp = Math.floor(Date.now() / 1000)
+    .toString(16)
+    .padStart(8, "0");
+  let randomPart = "";
+  for (let i = 0; i < 16; i += 1) {
+    randomPart += Math.floor(Math.random() * 16).toString(16);
+  }
+  return `${timestamp}${randomPart}`;
+};
+
+const showToast = (icon, title, text) => {
+  Swal.fire({
+    toast: true,
+    position: "top-end",
+    icon,
+    title,
+    ...(text ? { text } : {}),
+    showConfirmButton: false,
+    timer: 3000,
+    timerProgressBar: true,
+    didOpen: (toast) => {
+      if (toast.parentElement) {
+        toast.parentElement.style.zIndex = "2000";
+      }
+    },
+  });
 };
 
 const formatTime12h = (timeStr) => {
@@ -132,7 +161,7 @@ const ControlTimers = ({
   const canSchedule = capabilities ? capabilities.schedule !== false : true;
 
   // ─── Part 1: Controller Hardware Timers State ─────────────────────────────
-  const appliedTimer = useMemo(
+  const propTimer = useMemo(
     () => ({
       enabled: Boolean(control?.timer?.enabled),
       onTime: Number(control?.timer?.onTime) || 0,
@@ -141,18 +170,30 @@ const ControlTimers = ({
     [control?.timer?.enabled, control?.timer?.onTime, control?.timer?.offTime]
   );
 
-  const [draftTimer, setDraftTimer] = useState({
-    enabled: Boolean(control?.timer?.enabled),
-    onTime: Number(control?.timer?.onTime) || 0,
-    offTime: Number(control?.timer?.offTime) || 0,
-  });
+  const [appliedTimer, setAppliedTimer] = useState(propTimer);
+  const [draftTimer, setDraftTimer] = useState(propTimer);
+  const localConfirmTsRef = useRef(0);
 
   const [timerOpen, setTimerOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Sync from backend prop unless within 5s grace window after a local device ACK
   useEffect(() => {
-    setDraftTimer(appliedTimer);
-  }, [appliedTimer]);
+    const withinGraceWindow = Date.now() - localConfirmTsRef.current < 5000;
+    const matchesLocal =
+      propTimer.enabled === appliedTimer.enabled &&
+      propTimer.onTime === appliedTimer.onTime &&
+      propTimer.offTime === appliedTimer.offTime;
+
+    if (withinGraceWindow && !matchesLocal) {
+      return;
+    }
+
+    setAppliedTimer(propTimer);
+    if (!timerOpen) {
+      setDraftTimer(propTimer);
+    }
+  }, [propTimer, timerOpen, appliedTimer.enabled, appliedTimer.onTime, appliedTimer.offTime]);
 
   const isDirty =
     draftTimer.enabled !== appliedTimer.enabled ||
@@ -192,6 +233,24 @@ const ControlTimers = ({
         };
 
     const handleSuccess = (feedback) => {
+      const confirmedEnabled =
+        feedback?.timer_enabled !== undefined
+          ? Boolean(feedback.timer_enabled)
+          : Boolean(draftTimer.enabled);
+      const nextApplied = {
+        enabled: confirmedEnabled,
+        onTime: confirmedEnabled
+          ? Number(feedback?.on_time ?? draftTimer.onTime) || 0
+          : 0,
+        offTime: confirmedEnabled
+          ? Number(feedback?.off_time ?? draftTimer.offTime) || 0
+          : 0,
+      };
+
+      localConfirmTsRef.current = Date.now();
+      setAppliedTimer(nextApplied);
+      setDraftTimer(nextApplied);
+
       if (
         String(feedback?.state || "").toUpperCase() === "OFF" ||
         (!draftTimer.enabled && feedback?.state === undefined)
@@ -202,13 +261,13 @@ const ControlTimers = ({
       }
       setIsSubmitting(false);
       setTimerOpen(false);
-      onChanged?.();
+      setTimeout(() => onChanged?.(), 1500);
 
       Swal.fire({
         icon: "success",
         title: "Timer Updated",
-        text: draftTimer.enabled
-          ? `Timer set to ${draftTimer.onTime}m ON / ${draftTimer.offTime}m OFF`
+        text: nextApplied.enabled
+          ? `Timer set to ${nextApplied.onTime}m ON / ${nextApplied.offTime}m OFF`
           : "Timer has been disabled.",
         timer: 2000,
         showConfirmButton: false,
@@ -264,6 +323,7 @@ const ControlTimers = ({
   const [schedules, setSchedules] = useState([]);
   const [schedLoading, setSchedLoading] = useState(false);
   const [schedBusy, setSchedBusy] = useState(false);
+  const [busyScheduleId, setBusyScheduleId] = useState(null);
   const [schedError, setSchedError] = useState("");
   const [schedAction, setSchedAction] = useState("ON");
   const [schedType, setSchedType] = useState("daily");
@@ -340,62 +400,226 @@ const ControlTimers = ({
           throw new Error("Please select an execution date");
         }
         payload.startDate = schedDate;
-      } else {
-        if (schedType === "daily") {
-          payload.days = [0, 1, 2, 3, 4, 5, 6];
-        } else if (schedType === "weekdays") {
-          payload.days = [1, 2, 3, 4, 5];
-        } else if (schedType === "weekends") {
-          payload.days = [0, 6];
-        } else if (schedType === "weekly") {
-          if (!schedDays || schedDays.length === 0) {
-            throw new Error("Please select at least one day of the week");
-          }
-          payload.days = schedDays.slice().sort((a, b) => a - b);
-        }
+
+        // One-time schedules are saved only via REST API (cloud-executed)
+        await createSchedule(productId, controlKey, payload);
+        await loadSchedules();
+        onChanged?.();
+        setSchedTab("list");
+        setSchedBusy(false);
+
+        showToast(
+          "success",
+          "Schedule Saved",
+          `Scheduled for ${formatDateReadable(schedDate)} at ${formatTime12h(schedTime)}`
+        );
+        return;
       }
 
-      await createSchedule(productId, controlKey, payload);
-      await loadSchedules();
-      onChanged?.();
-      setSchedTab("list");
+      // Recurring schedules: compute days array
+      let daysArray = [];
+      if (schedType === "daily") {
+        daysArray = [0, 1, 2, 3, 4, 5, 6];
+      } else if (schedType === "weekdays") {
+        daysArray = [1, 2, 3, 4, 5];
+      } else if (schedType === "weekends") {
+        daysArray = [0, 6];
+      } else if (schedType === "weekly") {
+        if (!schedDays || schedDays.length === 0) {
+          throw new Error("Please select at least one day of the week");
+        }
+        daysArray = schedDays.slice().sort((a, b) => a - b);
+      }
 
-      Swal.fire({
-        icon: "success",
-        title: "Schedule Saved",
-        text:
-          schedType === "once"
-            ? `Scheduled for ${formatDateReadable(schedDate)} at ${formatTime12h(schedTime)}`
-            : `Recurring schedule set for ${formatTime12h(schedTime)}`,
-        timer: 2200,
-        showConfirmButton: false,
-      });
+      payload.days = daysArray;
+      const scheduleId = generateObjectId();
+      payload.schedule_id = scheduleId;
+
+      const mqttPayload = {
+        command: "AddSchedule",
+        schedule_id: scheduleId,
+        enabled: schedEnabled,
+        startTime: schedTime,
+        day: daysArray,
+        controls: {
+          command: "SetMode",
+          pin: control.pin,
+          mode: "Manual",
+          state: schedAction,
+        },
+        ...(schedAction === "ON" && schedEndTime ? { endTime: schedEndTime } : {}),
+      };
+
+      if (typeof publishCommandWithFeedback === "function") {
+        publishCommandWithFeedback(
+          mqttPayload,
+          async () => {
+            try {
+              await createSchedule(productId, controlKey, payload);
+              await loadSchedules();
+              onChanged?.();
+              setSchedTab("list");
+
+              showToast(
+                "success",
+                "Schedule Saved",
+                `Recurring schedule set for ${formatTime12h(schedTime)}`
+              );
+            } catch (apiErr) {
+              const msg = apiErr.message || "Device accepted schedule, but failed to save to database.";
+              setSchedError(msg);
+              showToast("error", "Schedule Save Failed", msg);
+            } finally {
+              setSchedBusy(false);
+            }
+          },
+          (err) => {
+            const msg = err?.message || "Device did not respond. Recurring schedule was not saved.";
+            setSchedError(msg);
+            showToast("error", "Schedule Failed", msg);
+            setSchedBusy(false);
+          }
+        );
+      } else {
+        await createSchedule(productId, controlKey, payload);
+        await loadSchedules();
+        onChanged?.();
+        setSchedTab("list");
+        setSchedBusy(false);
+
+        showToast(
+          "success",
+          "Schedule Saved",
+          `Recurring schedule set for ${formatTime12h(schedTime)}`
+        );
+      }
     } catch (err) {
       setSchedError(err.message);
-    } finally {
+      showToast("error", "Schedule Failed", err.message);
       setSchedBusy(false);
     }
   };
 
+  const getScheduleDays = (s) => {
+    if (Array.isArray(s.days) && s.days.length > 0) {
+      return s.days.map(Number);
+    }
+    if (s.scheduleType === "weekdays") return [1, 2, 3, 4, 5];
+    if (s.scheduleType === "weekends") return [0, 6];
+    return [0, 1, 2, 3, 4, 5, 6];
+  };
+
   const handleToggleSchedule = async (s) => {
     const scheduleId = s.id || s._id;
+    const mqttScheduleId = s.schedule_id || scheduleId;
+    const nextEnabled = !s.enabled;
+    setSchedError("");
+
+    if (s.scheduleType !== "once" && typeof publishCommandWithFeedback === "function") {
+      setBusyScheduleId(scheduleId);
+      const mqttPayload = {
+        command: "AddSchedule",
+        schedule_id: mqttScheduleId,
+        enabled: nextEnabled,
+        startTime: s.startTime || s.time,
+        day: getScheduleDays(s),
+        controls: {
+          command: "SetMode",
+          pin: control.pin,
+          mode: "Manual",
+          state: s.action || "ON",
+        },
+        ...(s.endTime ? { endTime: s.endTime } : {}),
+      };
+
+      publishCommandWithFeedback(
+        mqttPayload,
+        async () => {
+          try {
+            await updateSchedule(productId, controlKey, scheduleId, { enabled: nextEnabled });
+            await loadSchedules();
+            onChanged?.();
+            showToast("success", nextEnabled ? "Schedule Enabled" : "Schedule Paused");
+          } catch (err) {
+            setSchedError(err.message);
+            showToast("error", "Update Failed", err.message);
+          } finally {
+            setBusyScheduleId(null);
+          }
+        },
+        (err) => {
+          const msg = err?.message || "Device did not respond. Schedule state unchanged.";
+          setSchedError(msg);
+          showToast("error", "Update Failed", msg);
+          setBusyScheduleId(null);
+        }
+      );
+      return;
+    }
+
+    setBusyScheduleId(scheduleId);
     try {
-      await updateSchedule(productId, controlKey, scheduleId, { enabled: !s.enabled });
+      await updateSchedule(productId, controlKey, scheduleId, { enabled: nextEnabled });
       await loadSchedules();
       onChanged?.();
+      showToast("success", nextEnabled ? "Schedule Enabled" : "Schedule Paused");
     } catch (err) {
       setSchedError(err.message);
+      showToast("error", "Update Failed", err.message);
+    } finally {
+      setBusyScheduleId(null);
     }
   };
 
   const handleDeleteSchedule = async (s) => {
     const scheduleId = s.id || s._id;
+    const mqttScheduleId = s.schedule_id || scheduleId;
+    setSchedError("");
+
+    if (s.scheduleType !== "once" && typeof publishCommandWithFeedback === "function") {
+      setBusyScheduleId(scheduleId);
+      const mqttPayload = {
+        command: "DeleteSchedule",
+        schedule_id: mqttScheduleId,
+        pin: control.pin,
+      };
+
+      publishCommandWithFeedback(
+        mqttPayload,
+        async () => {
+          try {
+            await deleteSchedule(productId, controlKey, scheduleId);
+            await loadSchedules();
+            onChanged?.();
+            showToast("success", "Schedule Deleted");
+          } catch (err) {
+            setSchedError(err.message);
+            showToast("error", "Delete Failed", err.message);
+          } finally {
+            setBusyScheduleId(null);
+          }
+        },
+        (err) => {
+          const msg = err?.message || "Device did not respond. Schedule was not deleted.";
+          setSchedError(msg);
+          showToast("error", "Delete Failed", msg);
+          setBusyScheduleId(null);
+        }
+      );
+      return;
+    }
+
+    setBusyScheduleId(scheduleId);
     try {
       await deleteSchedule(productId, controlKey, scheduleId);
       await loadSchedules();
       onChanged?.();
+      showToast("success", "Schedule Deleted");
     } catch (err) {
       setSchedError(err.message);
+      showToast("error", "Delete Failed", err.message);
+    } finally {
+      setBusyScheduleId(null);
     }
   };
 
@@ -890,28 +1114,42 @@ const ControlTimers = ({
                           </Box>
 
                           <Box className="ct-sched-controls">
-                            <Tooltip title={s.enabled ? "Pause" : "Enable"}>
-                              <Switch
-                                size="small"
-                                checked={Boolean(s.enabled)}
-                                onChange={() => handleToggleSchedule(s)}
-                              />
-                            </Tooltip>
-                            <Tooltip title="Delete schedule">
-                              <IconButton
-                                size="small"
-                                onClick={() => handleDeleteSchedule(s)}
-                                aria-label="Delete schedule"
-                                className="ct-delete-btn"
-                              >
-                                <DeleteOutline fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
+                            {busyScheduleId === (s.id || s._id) ? (
+                              <CircularProgress size={18} sx={{ mx: 1 }} />
+                            ) : (
+                              <>
+                                <Tooltip title={s.enabled ? "Pause" : "Enable"}>
+                                  <Switch
+                                    size="small"
+                                    checked={Boolean(s.enabled)}
+                                    disabled={Boolean(busyScheduleId)}
+                                    onChange={() => handleToggleSchedule(s)}
+                                  />
+                                </Tooltip>
+                                <Tooltip title="Delete schedule">
+                                  <IconButton
+                                    size="small"
+                                    disabled={Boolean(busyScheduleId)}
+                                    onClick={() => handleDeleteSchedule(s)}
+                                    aria-label="Delete schedule"
+                                    className="ct-delete-btn"
+                                  >
+                                    <DeleteOutline fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
+                              </>
+                            )}
                           </Box>
                         </Box>
                       );
                     })}
                   </Box>
+
+                  {schedError && (
+                    <Typography color="error" variant="body2" className="ct-error-box" sx={{ mt: 1.5 }}>
+                      {schedError}
+                    </Typography>
+                  )}
 
                   <Button
                     variant="outlined"
