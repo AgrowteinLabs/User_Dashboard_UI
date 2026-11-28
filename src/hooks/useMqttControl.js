@@ -146,15 +146,26 @@ export const useMqttControl = (uid, onExternalFeedback) => {
         console.log("📡 Feedback received:", feedback);
 
         // Normalize matching
+        const targetPin = String(payload.pin || payload.controls?.pin || "")
+          .trim()
+          .toUpperCase();
+        const feedbackPin = String(feedback.pin || feedback.controls?.pin || "")
+          .trim()
+          .toUpperCase();
         const pinMatch =
-          String(feedback.pin || "").trim().toUpperCase() ===
-          String(payload.pin || "").trim().toUpperCase();
+          !feedbackPin || !targetPin || feedbackPin === targetPin;
+
         const cmdMatch =
           String(feedback.command || "").trim().toLowerCase() ===
           String(payload.command || "").trim().toLowerCase();
 
+        const hasScheduleId = Boolean(payload.schedule_id && feedback.schedule_id);
+        const scheduleMatch =
+          !hasScheduleId ||
+          String(feedback.schedule_id) === String(payload.schedule_id);
+
         // Match feedback with command
-        if (pinMatch && cmdMatch) {
+        if (cmdMatch && pinMatch && scheduleMatch) {
           console.log("✅ Feedback matched! Device confirmed command:", feedback);
           feedbackReceived = true;
           clearTimeout(feedbackTimeoutId);
