@@ -23,11 +23,18 @@
     letter-spacing: 0.01em !important;
     transition: var(--transition-smooth) !important;
 
-    &:hover {
+    &:hover:not(:disabled) {
       background: rgba(0, 184, 128, 0.12) !important;
       border-color: var(--primary-color) !important;
       transform: translateY(-1px);
       box-shadow: 0 4px 12px rgba(0, 184, 128, 0.15) !important;
+    }
+
+    &:disabled {
+      opacity: 0.45 !important;
+      border-color: var(--border-color-inverted) !important;
+      color: var(--text-muted) !important;
+      background: transparent !important;
     }
 
     .MuiButton-startIcon svg {
