@@ -375,6 +375,9 @@ const ControlTimers = ({
     setSchedBusy(true);
     setSchedError("");
     try {
+      if (appliedTimer.enabled) {
+        throw new Error("Turn off the running Cyclic Timer before setting a schedule.");
+      }
       if (!schedTime) {
         throw new Error("Start time is required");
       }
@@ -514,6 +517,13 @@ const ControlTimers = ({
     const mqttScheduleId = s.schedule_id || scheduleId;
     const nextEnabled = !s.enabled;
     setSchedError("");
+
+    if (nextEnabled && appliedTimer.enabled) {
+      const msg = "Turn off the running Cyclic Timer before enabling a schedule.";
+      setSchedError(msg);
+      showToast("error", "Timer Running", msg);
+      return;
+    }
 
     if (s.scheduleType !== "once" && typeof publishCommandWithFeedback === "function") {
       setBusyScheduleId(scheduleId);
@@ -697,15 +707,27 @@ const ControlTimers = ({
         ) : null}
 
         {(canSchedule || schedules.length > 0) && (
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<ScheduleIcon />}
-            onClick={() => setSchedOpen(true)}
-            className="ct-action-btn"
+          <Tooltip
+            title={
+              appliedTimer.enabled
+                ? "Turn off the running Cyclic Timer first to set schedules"
+                : "Manage schedules"
+            }
+            arrow
           >
-            Schedule
-          </Button>
+            <span style={{ display: "inline-flex" }}>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<ScheduleIcon />}
+                onClick={() => setSchedOpen(true)}
+                disabled={appliedTimer.enabled}
+                className="ct-action-btn"
+              >
+                Schedule
+              </Button>
+            </span>
+          </Tooltip>
         )}
       </Box>
 
@@ -1317,7 +1339,7 @@ const ControlTimers = ({
                   fullWidth
                   startIcon={schedBusy ? null : <Add />}
                   onClick={handleCreateSchedule}
-                  disabled={schedBusy}
+                  disabled={schedBusy || appliedTimer.enabled}
                 >
                   {schedBusy ? (
                     <CircularProgress size={20} color="inherit" />
