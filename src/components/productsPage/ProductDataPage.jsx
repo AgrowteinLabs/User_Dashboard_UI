@@ -37,6 +37,7 @@ import {
 import CommandHistoryPanel from "./CommandHistoryPanel";
 import { exportToExcel } from "../../utils/exportUtils";
 import { getProductIcon } from "../../utils/productIcons";
+import { resolveSensorEntry } from "../../utils/sensorLookup";
 import dayjs from "dayjs";
 import "./ProductDataPage.scss";
 
@@ -254,11 +255,12 @@ const ProductDataPage = () => {
     setFilteredHistory({});
   };
 
-  const renderCharts = () =>
-    Object.entries(sensorChartMap)
+  const renderCharts = () => {
+    const activeSource = Object.keys(filteredHistory).length > 0 ? filteredHistory : history;
+    return Object.entries(sensorChartMap)
       .filter(([key]) => availableSensors.includes(key.toLowerCase()))
       .map(([sensorKey, config]) => {
-        const historyData = filteredHistory[sensorKey] || history[sensorKey] || [];
+        const historyData = resolveSensorEntry(activeSource, sensorKey) || [];
         const labels = historyData.map((e) => new Date(e.timestamp).toLocaleString());
         const values = historyData.map((e) => parseFloat(e.value).toFixed(2));
 
@@ -302,6 +304,7 @@ const ProductDataPage = () => {
           </Accordion>
         );
       });
+  };
 
   return (
     <div className="product-data-page">

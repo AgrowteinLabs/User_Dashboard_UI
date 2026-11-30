@@ -4,6 +4,7 @@ import BarChartCard from "./BarChartCard";
 import AreaChartCard from "./AreaChartCard";
 import { CircularProgress } from "@mui/material";
 import { useInView } from "react-intersection-observer";
+import { resolveSensorEntry } from "../../utils/sensorLookup";
 import "../dashboard/areaCharts/AreaCharts.scss";
 
 const sensorChartMap = {
@@ -201,10 +202,8 @@ const DynamicCharts = ({
           )
         )
         .map(([sensorKey, config]) => {
-          // Loose lookup to handle "Water Level" vs "Water_Level" mismatch
-          const lookup = (src, k) => src[k] || src[k.replace(/ /g, "_")] || src[k.replace(/_/g, " ")];
-          const sensorInfo = lookup(currentData, sensorKey);
-          const historyData = lookup(history, sensorKey) || [];
+          const sensorInfo = resolveSensorEntry(currentData, sensorKey);
+          const historyData = resolveSensorEntry(history, sensorKey) || [];
 
           const currentStatus = !sensorInfo
             ? "no-data"
