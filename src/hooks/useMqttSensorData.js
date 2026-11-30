@@ -142,12 +142,17 @@ export const useMqttSensorData = (uid, isBlocked = false) => {
             return;
           }
 
-          pendingDataRef.current = parsed;
+          // Merge incoming keys so split/multi-format payloads (e.g. bij002) don't wipe each other out
+          const merged = {
+            ...(pendingDataRef.current || lastAcceptedDataRef.current || {}),
+            ...parsed,
+          };
+          pendingDataRef.current = merged;
 
           // Show first message immediately so the dashboard doesn't feel blank on load
           if (isFirstMessageRef.current) {
-            setMessage(parsed);
-            lastAcceptedDataRef.current = parsed;
+            setMessage(merged);
+            lastAcceptedDataRef.current = merged;
             setLastReceivedTime(now);
             lastTimestampRef.current = now;
             isFirstMessageRef.current = false;
@@ -217,6 +222,7 @@ export const useMqttSensorData = (uid, isBlocked = false) => {
 
     isFirstMessageRef.current = true;
     lastAcceptedDataRef.current = null;
+    pendingDataRef.current = null;
     lastTimestampRef.current = 0;
 
     setupSensorMqtt();
