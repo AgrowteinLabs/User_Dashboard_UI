@@ -59,6 +59,14 @@ const normalizeSensorData = (data, globalTimestamp) => {
         timestamp: value.timestamp || globalTimestamp || Date.now(),
       };
     }
+    // Handle sensor fault strings from firmware (e.g. "t-er", "h-er", "co2-er")
+    else if (typeof value === "string" && /-er$/i.test(value.trim())) {
+      normalized[key] = {
+        status: "error",
+        value: null,
+        timestamp: globalTimestamp || Date.now(),
+      };
+    }
     // Handle raw numbers
     else if (typeof value === "number" || !isNaN(parseFloat(value))) {
       normalized[key] = {
