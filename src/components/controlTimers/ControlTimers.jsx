@@ -66,6 +66,15 @@ const getTodayDateString = () => {
   return `${year}-${month}-${day}`;
 };
 
+const addOneMinute = (hhmm) => {
+  if (!hhmm || !hhmm.includes(":")) return "00:01";
+  const [hStr, mStr] = hhmm.split(":");
+  const totalMins = (Number(hStr) * 60 + Number(mStr) + 1) % (24 * 60);
+  const nextH = String(Math.floor(totalMins / 60)).padStart(2, "0");
+  const nextM = String(totalMins % 60).padStart(2, "0");
+  return `${nextH}:${nextM}`;
+};
+
 const generateObjectId = () => {
   const timestamp = Math.floor(Date.now() / 1000)
     .toString(16)
@@ -220,14 +229,16 @@ const ControlTimers = ({
 
     const payload = draftTimer.enabled
       ? {
-          command: "setTimer",
+          command: "SetTimer",
           pin: control.pin,
           timer_enabled: true,
+          on_mins: Number(draftTimer.onTime),
+          off_mins: Number(draftTimer.offTime),
           on_time: Number(draftTimer.onTime),
           off_time: Number(draftTimer.offTime),
         }
       : {
-          command: "setTimer",
+          command: "SetTimer",
           pin: control.pin,
           timer_enabled: false,
         };
@@ -240,10 +251,10 @@ const ControlTimers = ({
       const nextApplied = {
         enabled: confirmedEnabled,
         onTime: confirmedEnabled
-          ? Number(feedback?.on_time ?? draftTimer.onTime) || 0
+          ? Number(feedback?.on_mins ?? feedback?.on_time ?? draftTimer.onTime) || 0
           : 0,
         offTime: confirmedEnabled
-          ? Number(feedback?.off_time ?? draftTimer.offTime) || 0
+          ? Number(feedback?.off_mins ?? feedback?.off_time ?? draftTimer.offTime) || 0
           : 0,
       };
 
@@ -438,11 +449,17 @@ const ControlTimers = ({
       const scheduleId = generateObjectId();
       payload.schedule_id = scheduleId;
 
+      const effectiveEndTime =
+        schedAction === "ON" && schedEndTime
+          ? schedEndTime
+          : addOneMinute(schedTime);
+
       const mqttPayload = {
         command: "AddSchedule",
         schedule_id: scheduleId,
         enabled: schedEnabled,
         startTime: schedTime,
+        endTime: effectiveEndTime,
         day: daysArray,
         controls: {
           command: "SetMode",
@@ -450,7 +467,6 @@ const ControlTimers = ({
           mode: "Manual",
           state: schedAction,
         },
-        ...(schedAction === "ON" && schedEndTime ? { endTime: schedEndTime } : {}),
       };
 
       if (typeof publishCommandWithFeedback === "function") {
@@ -514,7 +530,7 @@ const ControlTimers = ({
 
   const handleToggleSchedule = async (s) => {
     const scheduleId = s.id || s._id;
-    const mqttScheduleId = s.schedule_id || scheduleId;
+    const mqttScheduleId = String(s.schedule_id || s.scheduleId || scheduleId).slice(0, 31);
     const nextEnabled = !s.enabled;
     setSchedError("");
 
@@ -527,11 +543,13 @@ const ControlTimers = ({
 
     if (s.scheduleType !== "once" && typeof publishCommandWithFeedback === "function") {
       setBusyScheduleId(scheduleId);
+      const startStr = s.startTime || s.time || "00:00";
       const mqttPayload = {
         command: "AddSchedule",
         schedule_id: mqttScheduleId,
         enabled: nextEnabled,
-        startTime: s.startTime || s.time,
+        startTime: startStr,
+        endTime: s.endTime || addOneMinute(startStr),
         day: getScheduleDays(s),
         controls: {
           command: "SetMode",
@@ -539,7 +557,6 @@ const ControlTimers = ({
           mode: "Manual",
           state: s.action || "ON",
         },
-        ...(s.endTime ? { endTime: s.endTime } : {}),
       };
 
       publishCommandWithFeedback(
@@ -583,7 +600,7 @@ const ControlTimers = ({
 
   const handleDeleteSchedule = async (s) => {
     const scheduleId = s.id || s._id;
-    const mqttScheduleId = s.schedule_id || scheduleId;
+    const mqttScheduleId = String(s.schedule_id || s.scheduleId || scheduleId).slice(0, 31);
     setSchedError("");
 
     if (s.scheduleType !== "once" && typeof publishCommandWithFeedback === "function") {
@@ -591,7 +608,6 @@ const ControlTimers = ({
       const mqttPayload = {
         command: "DeleteSchedule",
         schedule_id: mqttScheduleId,
-        pin: control.pin,
       };
 
       publishCommandWithFeedback(
