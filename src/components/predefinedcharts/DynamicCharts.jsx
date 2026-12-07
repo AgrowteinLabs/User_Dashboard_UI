@@ -4,6 +4,7 @@ import BarChartCard from "./BarChartCard";
 import AreaChartCard from "./AreaChartCard";
 import { CircularProgress } from "@mui/material";
 import { useInView } from "react-intersection-observer";
+import { resolveSensorEntry } from "../../utils/sensorLookup";
 import "../dashboard/areaCharts/AreaCharts.scss";
 
 const sensorChartMap = {
@@ -56,6 +57,14 @@ const normalizeSensorData = (data, globalTimestamp) => {
         status: value.status || "live",
         value: value.value,
         timestamp: value.timestamp || globalTimestamp || Date.now(),
+      };
+    }
+    // Handle sensor fault strings from firmware (e.g. "t-er", "h-er", "co2-er")
+    else if (typeof value === "string" && /-er$/i.test(value.trim())) {
+      normalized[key] = {
+        status: "error",
+        value: null,
+        timestamp: globalTimestamp || Date.now(),
       };
     }
     // Handle raw numbers
@@ -201,10 +210,8 @@ const DynamicCharts = ({
           )
         )
         .map(([sensorKey, config]) => {
-          // Loose lookup to handle "Water Level" vs "Water_Level" mismatch
-          const lookup = (src, k) => src[k] || src[k.replace(/ /g, "_")] || src[k.replace(/_/g, " ")];
-          const sensorInfo = lookup(currentData, sensorKey);
-          const historyData = lookup(history, sensorKey) || [];
+          const sensorInfo = resolveSensorEntry(currentData, sensorKey);
+          const historyData = resolveSensorEntry(history, sensorKey) || [];
 
           const currentStatus = !sensorInfo
             ? "no-data"

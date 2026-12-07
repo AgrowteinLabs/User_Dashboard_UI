@@ -47,15 +47,28 @@ export const fetchIntervalData = async (productUid, startDate, endDate, interval
   try {
     const url = `${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/data/${productUid}/date-interval`;
     const params = new URLSearchParams({
-      startDate,
-      endDate,
-      interval: interval.toString(),
+      startDate: String(startDate ?? ""),
+      endDate: String(endDate ?? ""),
+      interval: String(interval ?? 60),
     }).toString();
 
-    const response = await axios.get(`${url}?${params}`, { withCredentials: true });
+    const token = localStorage.getItem("accessToken") || localStorage.getItem("token");
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
-    if (response.data && response.data.length > 0) {
-      return response.data;
+    const response = await axios.get(`${url}?${params}`, {
+      headers,
+      withCredentials: true,
+      timeout: 30000,
+    });
+
+    const list = Array.isArray(response.data)
+      ? response.data
+      : Array.isArray(response.data?.data)
+        ? response.data.data
+        : [];
+
+    if (list.length > 0) {
+      return list;
     } else {
       console.warn("No interval data returned.");
       return [];

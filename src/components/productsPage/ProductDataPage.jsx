@@ -37,6 +37,7 @@ import {
 import CommandHistoryPanel from "./CommandHistoryPanel";
 import { exportToExcel } from "../../utils/exportUtils";
 import { getProductIcon } from "../../utils/productIcons";
+import { resolveSensorEntry } from "../../utils/sensorLookup";
 import dayjs from "dayjs";
 import "./ProductDataPage.scss";
 
@@ -212,6 +213,11 @@ const ProductDataPage = () => {
   const handleFilterData = async () => {
     const start = dayjs(startDate);
     const end = dayjs(endDate);
+    if (!start.isValid() || !end.isValid() || end.isBefore(start, "day")) {
+      showSnackbar("Please select a valid date range (End Date must be on or after Start Date).");
+      return;
+    }
+
     const dayDiff = end.diff(start, "day") + 1;
 
     if (dayDiff > 14) {
@@ -222,24 +228,40 @@ const ProductDataPage = () => {
 
     setLoading(true);
     showSnackbar("Fetching data, please wait...");
-    const data = await fetchIntervalData(uid, startDate, endDate, interval);
+    try {
+      const data = await fetchIntervalData(uid, startDate, endDate, interval);
 
-    if (dayDiff > 7) {
-      showSnackbar("Data exceeds 7 days. Exporting to file instead.");
-      exportToExcel(data, `${uid}_${startDate}_to_${endDate}.xlsx`);
+      if (dayDiff > 7) {
+        showSnackbar("Data exceeds 7 days. Exporting to file instead.");
+        exportToExcel(data, `${uid}_${startDate}_to_${endDate}.xlsx`);
+        setFilteredHistory({});
+      } else if (!Array.isArray(data) || data.length === 0) {
+        showSnackbar(`No data found from ${startDate} to ${endDate}.`);
+        setFilteredHistory({});
+      } else {
+        showSnackbar(`Displaying data from ${startDate} to ${endDate} in ${interval}-minute intervals.`);
+        setFilteredHistory(structureDataBySensor(data));
+      }
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message ||
+        err?.response?.data?.error?.message ||
+        err?.message ||
+        "Failed to fetch history data.";
+      showSnackbar(msg);
       setFilteredHistory({});
-    } else {
-      showSnackbar(`Displaying data from ${startDate} to ${endDate} in ${interval}-minute intervals.`);
-      setFilteredHistory(structureDataBySensor(data));
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const formatDay = (dateStr) => dayjs(dateStr).format("MMM D, YYYY");
 
   const structureDataBySensor = (data) => {
+    if (!Array.isArray(data)) return {};
     const result = {};
     data.forEach((entry) => {
+      if (!entry || !entry.data || typeof entry.data !== "object") return;
       Object.entries(entry.data).forEach(([sensorKey, value]) => {
         if (!result[sensorKey]) result[sensorKey] = [];
         result[sensorKey].push({ timestamp: entry.timestamp, value });
@@ -254,11 +276,12 @@ const ProductDataPage = () => {
     setFilteredHistory({});
   };
 
-  const renderCharts = () =>
-    Object.entries(sensorChartMap)
+  const renderCharts = () => {
+    const activeSource = Object.keys(filteredHistory).length > 0 ? filteredHistory : history;
+    return Object.entries(sensorChartMap)
       .filter(([key]) => availableSensors.includes(key.toLowerCase()))
       .map(([sensorKey, config]) => {
-        const historyData = filteredHistory[sensorKey] || history[sensorKey] || [];
+        const historyData = resolveSensorEntry(activeSource, sensorKey) || [];
         const labels = historyData.map((e) => new Date(e.timestamp).toLocaleString());
         const values = historyData.map((e) => parseFloat(e.value).toFixed(2));
 
@@ -302,6 +325,7 @@ const ProductDataPage = () => {
           </Accordion>
         );
       });
+  };
 
   return (
     <div className="product-data-page">
@@ -461,6 +485,8 @@ const ProductDataPage = () => {
         autoHideDuration={4000}
         onClose={() => setSnackbarOpen(false)}
         message={snackbarMessage}
+        anchorOrigin={{ vertical: "top", horizontal: "right" }}
+        sx={{ zIndex: 2000 }}
       />
     </div>
   );
