@@ -133,6 +133,7 @@ const ProductDataPage = () => {
   const [startDate, setStartDate] = useState(dayjs().subtract(1, "day").format("YYYY-MM-DD"));
   const [endDate, setEndDate] = useState(dayjs().format("YYYY-MM-DD"));
   const [filteredHistory, setFilteredHistory] = useState({});
+  const [rawFilteredData, setRawFilteredData] = useState([]);
   const [interval, setInterval] = useState(60);
   const [loading, setLoading] = useState(false);
 
@@ -220,26 +221,36 @@ const ProductDataPage = () => {
 
     const dayDiff = end.diff(start, "day") + 1;
 
-    if (dayDiff > 14) {
-      showSnackbar("Selected range exceeds 14 days. Please contact admin.");
+    if (dayDiff > 92) {
+      showSnackbar("Selected range exceeds 3 months (92 days).");
       setFilteredHistory({});
+      setRawFilteredData([]);
       return;
+    }
+
+    // Automatically widen interval for multi-week / multi-month queries if user kept 30m
+    const effectiveInterval =
+      dayDiff > 45 && interval < 180
+        ? 180
+        : dayDiff > 14 && interval < 60
+          ? 60
+          : interval;
+    if (effectiveInterval !== interval) {
+      setInterval(effectiveInterval);
     }
 
     setLoading(true);
     showSnackbar("Fetching data, please wait...");
     try {
-      const data = await fetchIntervalData(uid, startDate, endDate, interval);
+      const data = await fetchIntervalData(uid, startDate, endDate, effectiveInterval);
 
-      if (dayDiff > 7) {
-        showSnackbar("Data exceeds 7 days. Exporting to file instead.");
-        exportToExcel(data, `${uid}_${startDate}_to_${endDate}.xlsx`);
-        setFilteredHistory({});
-      } else if (!Array.isArray(data) || data.length === 0) {
+      if (!Array.isArray(data) || data.length === 0) {
         showSnackbar(`No data found from ${startDate} to ${endDate}.`);
         setFilteredHistory({});
+        setRawFilteredData([]);
       } else {
-        showSnackbar(`Displaying data from ${startDate} to ${endDate} in ${interval}-minute intervals.`);
+        showSnackbar(`Displaying ${data.length} points from ${startDate} to ${endDate} (${effectiveInterval}-min interval).`);
+        setRawFilteredData(data);
         setFilteredHistory(structureDataBySensor(data));
       }
     } catch (err) {
@@ -250,9 +261,39 @@ const ProductDataPage = () => {
         "Failed to fetch history data.";
       showSnackbar(msg);
       setFilteredHistory({});
+      setRawFilteredData([]);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleDownloadAllSensors = async () => {
+    try {
+      let exportRows = rawFilteredData;
+      if (!exportRows || exportRows.length === 0) {
+        setLoading(true);
+        exportRows = await fetchIntervalData(uid, startDate, endDate, interval);
+        setRawFilteredData(exportRows || []);
+      }
+      if (!exportRows || exportRows.length === 0) {
+        showSnackbar(`No data available to export from ${startDate} to ${endDate}.`);
+        return;
+      }
+      exportToExcel(exportRows, `${uid}_${startDate}_to_${endDate}_all_sensors.xlsx`);
+      showSnackbar(`Exported ${exportRows.length} multi-sensor rows.`);
+    } catch (err) {
+      showSnackbar(err?.message || "Failed to export farm data.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const applyQuickRange = (days, nextInterval) => {
+    const end = dayjs().format("YYYY-MM-DD");
+    const start = dayjs().subtract(days, "day").format("YYYY-MM-DD");
+    setStartDate(start);
+    setEndDate(end);
+    setInterval(nextInterval);
   };
 
   const formatDay = (dateStr) => dayjs(dateStr).format("MMM D, YYYY");
@@ -273,7 +314,9 @@ const ProductDataPage = () => {
   const resetFilters = () => {
     setStartDate(dayjs().subtract(1, "day").format("YYYY-MM-DD"));
     setEndDate(dayjs().format("YYYY-MM-DD"));
+    setInterval(60);
     setFilteredHistory({});
+    setRawFilteredData([]);
   };
 
   const renderCharts = () => {
@@ -401,9 +444,26 @@ const ProductDataPage = () => {
               <Select value={interval} onChange={(e) => setInterval(e.target.value)}>
                 <MenuItem value={30}>30 Minutes</MenuItem>
                 <MenuItem value={60}>1 Hour</MenuItem>
+                <MenuItem value={180}>3 Hours (3M View)</MenuItem>
+                <MenuItem value={1440}>1 Day</MenuItem>
               </Select>
+              <Button variant="outlined" size="small" onClick={() => applyQuickRange(1, 30)}>
+                24H
+              </Button>
+              <Button variant="outlined" size="small" onClick={() => applyQuickRange(7, 30)}>
+                7D
+              </Button>
+              <Button variant="outlined" size="small" onClick={() => applyQuickRange(30, 60)}>
+                1M
+              </Button>
+              <Button variant="outlined" size="small" onClick={() => applyQuickRange(90, 180)}>
+                3M
+              </Button>
               <Button variant="contained" className="filter-apply" onClick={handleFilterData}>
                 Apply Filter
+              </Button>
+              <Button variant="outlined" className="filter-apply" onClick={handleDownloadAllSensors}>
+                Download All Sensors (.xlsx)
               </Button>
               <Button variant="outlined" className="filter-reset" onClick={resetFilters}>
                 Reset
