@@ -1,0 +1,79 @@
+name: Deploy user dashboard to development EC2
+
+on:
+  push:
+    branches: [develop]
+
+concurrency:
+  group: agrowtrack-development-user-dashboard
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ec2
+      - name: Package development assets
+        run: tar -C dist -czf dashboard.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development-dashboard
+          path: dashboard.tar.gz
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: development-dashboard
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::985539771936:role/agrowtrack-dev-user-github
+          aws-region: us-east-1
+      - name: Deploy assets and verify dashboard
+        shell: bash
+        run: |
+          checksum=$(sha256sum dashboard.tar.gz | cut -d ' ' -f 1)
+          aws s3 cp --only-show-errors dashboard.tar.gz "s3://agrowtrack-dev-releases-985539771936-us-east-1/releases/user/$GITHUB_SHA.tar.gz"
+          jq -n --rawfile script scripts/deploy-dev-dashboard.sh \
+            --arg revision "$GITHUB_SHA" --arg checksum "$checksum" \
+            '{executionTimeout:["240"],commands:[("#!/usr/bin/env bash\nset -- " + $revision + " " + $checksum + "\n" + ($script | gsub("\r"; "")))]}' > parameters.json
+          instance=i-001e2f0f9a012c208
+          command_id=$(aws ssm send-command --document-name AWS-RunShellScript \
+            --instance-ids "$instance" --parameters file://parameters.json \
+            --query Command.CommandId --output text)
+          for attempt in {1..60}; do
+            if result=$(aws ssm get-command-invocation --instance-id "$instance" --command-id "$command_id"); then
+              status=$(jq -r .Status <<< "$result")
+              case "$status" in
+                Pending|InProgress|Delayed|Cancelling) ;;
+                *)
+                  jq -r '.StandardOutputContent, .StandardErrorContent' <<< "$result"
+                  [[ $status == Success ]]
+                  exit
+                  ;;
+              esac
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for SSM command $command_id" >&2
+          exit 1
