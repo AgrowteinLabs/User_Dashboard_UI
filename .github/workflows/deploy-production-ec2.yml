@@ -1,0 +1,84 @@
+name: Deploy user dashboard to production EC2
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: agrowtrack-production-user-dashboard
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VITE_REACT_APP_API_URL: https://apiv2.agrowtein.com
+      # EmailJS's browser public key already used by the live frontend.
+      VITE_EMAILJS_USER_ID: r28uZv866nupniblv
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package static assets
+        run: |
+          test -s dist/index.html
+          tar -C dist -czf dashboard.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-dashboard
+          path: dashboard.tar.gz
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-dashboard
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::985539771936:role/agrowtrack-prod-dashboard-user-github
+          aws-region: us-east-1
+      - name: Deploy static release with health checks
+        shell: bash
+        run: |
+          object="s3://agrowtrack-dashboard-releases-985539771936-us-east-1/production/user/$GITHUB_SHA.tar.gz"
+          checksum=$(sha256sum dashboard.tar.gz | cut -d ' ' -f 1)
+          aws s3 cp --only-show-errors dashboard.tar.gz "$object"
+          release_url=$(aws s3 presign "$object" --expires-in 600)
+          echo "::add-mask::$release_url"
+          jq -n --arg sha "$GITHUB_SHA" --arg checksum "$checksum" --arg url "$release_url" \
+            '{Revision:[$sha],Checksum:[$checksum],ReleaseUrl:[$url]}' > parameters.json
+          instance=i-0b215aa7bff9bfc85
+          command_id=$(aws ssm send-command --instance-ids "$instance" \
+            --document-name AgrowTrack-DeployProductionDashboard-user \
+            --parameters file://parameters.json --query Command.CommandId --output text)
+          for attempt in {1..65}; do
+            if result=$(aws ssm get-command-invocation --instance-id "$instance" --command-id "$command_id"); then
+              status=$(jq -r .Status <<< "$result")
+              case "$status" in
+                Pending|InProgress|Delayed|Cancelling) ;;
+                *)
+                  jq -r '.StandardOutputContent, .StandardErrorContent' <<< "$result"
+                  [[ $status == Success ]]
+                  exit
+                  ;;
+              esac
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for SSM command $command_id" >&2
+          exit 1

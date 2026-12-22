@@ -4,17 +4,24 @@ import { motion } from "framer-motion";
 import fetchProducts from "../../api/fetchProducts";
 import ProductCard from "./ProductCard";
 import ReportDisplay from "./ReportDisplay";
-import ChatBot from "./ChatBot";
 import "./AiAssistant.scss";
 import { UserContext } from "../../context/UserContext";
 import GroboLogo from "./GroboLogo";
 import groboLogo from "../../assets/images/grobo-logo.png";
-import { MdAutoAwesome, MdSensors } from "react-icons/md";
+import { MdAnalytics, MdSensors } from "react-icons/md";
+
+const RANGE_OPTIONS = [
+  { key: "7d", label: "7 Days" },
+  { key: "1m", label: "1 Month" },
+  { key: "3m", label: "3 Months" },
+];
 
 const AiAssistantPage = () => {
   useContext(UserContext);
   const [products, setProducts] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [range, setRange] = useState("7d");
+  const [analytics, setAnalytics] = useState(null);
   const [report, setReport] = useState(null);
   const [loadingReport, setLoadingReport] = useState(false);
   const [error, setError] = useState("");
@@ -33,24 +40,43 @@ const AiAssistantPage = () => {
     getProducts();
   }, []);
 
-  const generateReport = async (uid) => {
+  const generateReport = async (uid, targetRange = range) => {
     setLoadingReport(true);
     setError("");
     setSelectedProduct(uid);
+    setAnalytics(null);
     setReport(null);
 
     try {
-      const res = await axios.post(
-        `${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/bot/report/${uid}`,
-        {},
-        { withCredentials: true }
+      const token =
+        localStorage.getItem("accessToken") || localStorage.getItem("token");
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await axios.get(
+        `${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/products/${encodeURIComponent(uid)}/analytics`,
+        {
+          params: { range: targetRange },
+          headers,
+          withCredentials: true,
+        }
       );
-      setReport(res.data?.report);
+      const data = res.data?.analytics || null;
+      setAnalytics(data);
+      setReport(data?.report || null);
     } catch (err) {
-      console.error("Error fetching report:", err);
-      setError("⚠️ Failed to generate AI report. Please check if the device has telemetry data.");
+      console.error("Error fetching analytics:", err);
+      setError(
+        err?.response?.data?.error?.message ||
+          "⚠️ Failed to generate farm analytics. Please check if the device has telemetry data."
+      );
     } finally {
       setLoadingReport(false);
+    }
+  };
+
+  const handleRangeChange = (nextRange) => {
+    setRange(nextRange);
+    if (selectedProduct) {
+      generateReport(selectedProduct, nextRange);
     }
   };
 
@@ -65,13 +91,13 @@ const AiAssistantPage = () => {
       >
         <div className="hero-content">
           <div className="hero-badge">
-            <MdAutoAwesome /> Precision Agriculture Intelligence
+            <MdAnalytics /> Farm Telemetry &amp; Operations Intelligence
           </div>
           <h1 className="hero-title">
-            Meet <span className="highlight">Grobo</span> — Your AI Farm Advisor
+            <span className="highlight">Grobo</span> Farm Analytics &amp; Reports
           </h1>
           <p className="hero-subtitle">
-            Autonomous data analytics, growth optimization insights, and real-time telemetry diagnostics powered by AI.
+            Real-time sensor health, threshold compliance, day/night patterns, relay runtime, and exportable PDF farm reports.
           </p>
         </div>
 
@@ -82,12 +108,36 @@ const AiAssistantPage = () => {
 
       {/* ── Product Selection Section ───────────────── */}
       <section className="ai-products-section">
-        <div className="section-title-bar">
+        <div className="section-title-bar" style={{ flexWrap: "wrap", gap: 12 }}>
           <div className="title-wrap">
             <MdSensors className="section-icon" />
             <h2>Select a Connected Farm Device</h2>
           </div>
-          <span className="section-count">{products.length} device{products.length !== 1 ? "s" : ""} available</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => handleRangeChange(opt.key)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 999,
+                  border: "1px solid var(--border-color, #cbd5e1)",
+                  background:
+                    range === opt.key ? "var(--primary-color, #16a34a)" : "transparent",
+                  color: range === opt.key ? "#fff" : "inherit",
+                  fontWeight: 600,
+                  fontSize: 12.5,
+                  cursor: "pointer",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+            <span className="section-count">
+              {products.length} device{products.length !== 1 ? "s" : ""}
+            </span>
+          </div>
         </div>
 
         <div className="ai-products-grid">
@@ -131,16 +181,14 @@ const AiAssistantPage = () => {
           <div className="orbital-loader">
             <div className="orbital-ring ring-1" />
             <div className="orbital-ring ring-2" />
-            <img
-              src={groboLogo}
-              alt="Grobo AI"
-              className="analyzing-logo"
-            />
+            <img src={groboLogo} alt="Grobo Analytics" className="analyzing-logo" />
           </div>
 
           <div className="analyzing-text">
-            <h3>Grobo is Analyzing Farm Telemetry…</h3>
-            <p>Evaluating multi-sensor historical trends, micro-climate stability, and nutrient absorption ranges.</p>
+            <h3>Analyzing Farm Telemetry &amp; Control Logs…</h3>
+            <p>
+              Computing sensor ranges, day/night patterns, relay runtime, and threshold compliance.
+            </p>
           </div>
         </motion.div>
       )}
@@ -156,11 +204,152 @@ const AiAssistantPage = () => {
         </motion.div>
       )}
 
-      {/* ── Generated Report & Interactive Chat ──────── */}
-      {report && (
-        <div className="ai-results-wrapper">
+      {/* ── Analytics & Report Results ──────────────── */}
+      {analytics && report && (
+        <div className="ai-results-wrapper" style={{ display: "grid", gap: 20 }}>
+          {/* KPI Summary Strip */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
+              gap: 12,
+            }}
+          >
+            <div className="report-block" style={{ margin: 0 }}>
+              <h4>Farm Health Score</h4>
+              <p style={{ fontSize: 22, fontWeight: 700, margin: "6px 0 0" }}>
+                {analytics.health?.score ?? "-"} / 100
+              </p>
+            </div>
+            <div className="report-block" style={{ margin: 0 }}>
+              <h4>Optimal Range %</h4>
+              <p style={{ fontSize: 22, fontWeight: 700, margin: "6px 0 0" }}>
+                {analytics.overallInRangePct !== null
+                  ? `${analytics.overallInRangePct}%`
+                  : "N/A"}
+              </p>
+            </div>
+            <div className="report-block" style={{ margin: 0 }}>
+              <h4>Telemetry Uptime</h4>
+              <p style={{ fontSize: 22, fontWeight: 700, margin: "6px 0 0" }}>
+                {analytics.connectivity?.uptimePct ?? 0}%
+              </p>
+            </div>
+            <div className="report-block" style={{ margin: 0 }}>
+              <h4>Control Reliability</h4>
+              <p style={{ fontSize: 22, fontWeight: 700, margin: "6px 0 0" }}>
+                {analytics.controls?.reliabilityPct ?? 100}%
+              </p>
+              <span style={{ fontSize: 12, opacity: 0.75 }}>
+                {analytics.controls?.totalCommands ?? 0} cmds
+                {analytics.controls?.avgResponseMs !== null
+                  ? ` · ${analytics.controls.avgResponseMs} ms avg`
+                  : ""}
+              </span>
+            </div>
+            <div className="report-block" style={{ margin: 0 }}>
+              <h4>Alerts Triggered</h4>
+              <p style={{ fontSize: 22, fontWeight: 700, margin: "6px 0 0" }}>
+                {analytics.alerts?.total ?? 0}
+              </p>
+              <span style={{ fontSize: 12, opacity: 0.75 }}>
+                {analytics.alerts?.critical ?? 0} critical ·{" "}
+                {analytics.alerts?.warning ?? 0} warning
+              </span>
+            </div>
+          </div>
+
+          {/* Per-Sensor Analytics Table */}
+          {Array.isArray(analytics.sensors) && analytics.sensors.length > 0 && (
+            <div className="report-section" style={{ padding: 20 }}>
+              <h3 style={{ marginTop: 0 }}>Sensor Breakdown ({analytics.period?.days}d)</h3>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(148,163,184,0.3)" }}>
+                      <th style={{ padding: "8px 6px" }}>Sensor</th>
+                      <th style={{ padding: "8px 6px" }}>Latest</th>
+                      <th style={{ padding: "8px 6px" }}>Min / Max</th>
+                      <th style={{ padding: "8px 6px" }}>Avg</th>
+                      <th style={{ padding: "8px 6px" }}>Day / Night</th>
+                      <th style={{ padding: "8px 6px" }}>Trend</th>
+                      <th style={{ padding: "8px 6px" }}>In-Range</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analytics.sensors.map((s) => (
+                      <tr
+                        key={s.key}
+                        style={{ borderBottom: "1px solid rgba(148,163,184,0.15)" }}
+                      >
+                        <td style={{ padding: "8px 6px", fontWeight: 600 }}>
+                          {s.label} {s.unit ? `(${s.unit})` : ""}
+                        </td>
+                        <td style={{ padding: "8px 6px" }}>{s.latest ?? "-"}</td>
+                        <td style={{ padding: "8px 6px" }}>
+                          {s.min} / {s.max}
+                        </td>
+                        <td style={{ padding: "8px 6px" }}>{s.avg}</td>
+                        <td style={{ padding: "8px 6px" }}>
+                          {s.dayAvg ?? "-"} / {s.nightAvg ?? "-"}
+                        </td>
+                        <td style={{ padding: "8px 6px", textTransform: "capitalize" }}>
+                          {s.trendDirection}
+                          {s.trendDelta !== null
+                            ? ` (${s.trendDelta > 0 ? "+" : ""}${s.trendDelta})`
+                            : ""}
+                        </td>
+                        <td style={{ padding: "8px 6px" }}>
+                          {s.inRangePct !== null ? `${s.inRangePct}%` : "No threshold"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Relay / Pump Runtime Table */}
+          {Array.isArray(analytics.controls?.controls) &&
+            analytics.controls.controls.length > 0 && (
+              <div className="report-section" style={{ padding: 20 }}>
+                <h3 style={{ marginTop: 0 }}>
+                  Relay &amp; Pump Activity ({analytics.period?.days}d)
+                </h3>
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", borderBottom: "1px solid rgba(148,163,184,0.3)" }}>
+                        <th style={{ padding: "8px 6px" }}>Control</th>
+                        <th style={{ padding: "8px 6px" }}>ON Cycles</th>
+                        <th style={{ padding: "8px 6px" }}>OFF Cycles</th>
+                        <th style={{ padding: "8px 6px" }}>Est. Runtime</th>
+                        <th style={{ padding: "8px 6px" }}>Timeouts</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analytics.controls.controls.map((c) => (
+                        <tr
+                          key={c.pin}
+                          style={{ borderBottom: "1px solid rgba(148,163,184,0.15)" }}
+                        >
+                          <td style={{ padding: "8px 6px", fontWeight: 600 }}>
+                            {c.name} ({c.pin})
+                          </td>
+                          <td style={{ padding: "8px 6px" }}>{c.onCount}</td>
+                          <td style={{ padding: "8px 6px" }}>{c.offCount}</td>
+                          <td style={{ padding: "8px 6px" }}>{c.estimatedRuntimeHours} hrs</td>
+                          <td style={{ padding: "8px 6px" }}>{c.timeoutCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
           <ReportDisplay report={report} uid={selectedProduct} />
-          <ChatBot uid={selectedProduct} />
         </div>
       )}
     </div>
