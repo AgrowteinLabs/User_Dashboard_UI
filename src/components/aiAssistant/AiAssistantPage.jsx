@@ -8,6 +8,7 @@ import { loadLatestReport } from "./reportSnapshot";
 import "./AiAssistant.scss";
 import { UserContext } from "../../context/UserContext";
 import GroboLogo from "./GroboLogo";
+import groboLogo from "../../assets/images/grobo-logo.png";
 import { MdAnalytics, MdSensors } from "react-icons/md";
 
 const RANGE_OPTIONS = [
