@@ -1,13 +1,13 @@
-import { useEffect, useState, useContext } from "react";
+import { useEffect, useState, useContext, useRef } from "react";
 import axios from "axios";
 import { motion } from "framer-motion";
 import fetchProducts from "../../api/fetchProducts";
 import ProductCard from "./ProductCard";
 import ReportDisplay from "./ReportDisplay";
+import { loadLatestReport } from "./reportSnapshot";
 import "./AiAssistant.scss";
 import { UserContext } from "../../context/UserContext";
 import GroboLogo from "./GroboLogo";
-import groboLogo from "../../assets/images/grobo-logo.png";
 import { MdAnalytics, MdSensors } from "react-icons/md";
 
 const RANGE_OPTIONS = [
@@ -21,56 +21,54 @@ const AiAssistantPage = () => {
   const [products, setProducts] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [range, setRange] = useState("7d");
-  const [analytics, setAnalytics] = useState(null);
-  const [report, setReport] = useState(null);
-  const [loadingReport, setLoadingReport] = useState(false);
-  const [error, setError] = useState("");
+  const requestSequence = useRef(0);
+  const [{ loading: loadingReport, snapshot, error: reportError }, setReportState] =
+    useState({ loading: false, snapshot: null, error: "" });
+  const [productsError, setProductsError] = useState("");
+  const activeSnapshot = snapshot?.uid === selectedProduct && snapshot.range === range
+    ? snapshot
+    : null;
+  const analytics = activeSnapshot?.analytics;
+  const error = reportError || productsError;
 
   useEffect(() => {
+    let active = true;
+    const sequence = requestSequence;
     const getProducts = async () => {
       try {
         const result = await fetchProducts();
-        setProducts(result || []);
+        if (active) setProducts(result || []);
       } catch (err) {
         console.error("Failed to fetch products:", err);
-        setError("⚠️ Unable to load your products. Please try again later.");
+        if (active) setProductsError("Unable to load your products. Please try again later.");
       }
     };
 
     getProducts();
+    return () => {
+      active = false;
+      sequence.current += 1;
+    };
   }, []);
 
-  const generateReport = async (uid, targetRange = range) => {
-    setLoadingReport(true);
-    setError("");
+  const generateReport = (uid, targetRange = range) => {
     setSelectedProduct(uid);
-    setAnalytics(null);
-    setReport(null);
 
-    try {
-      const token =
-        localStorage.getItem("accessToken") || localStorage.getItem("token");
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await axios.get(
-        `${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/products/${encodeURIComponent(uid)}/analytics`,
-        {
-          params: { range: targetRange },
-          headers,
-          withCredentials: true,
-        }
-      );
-      const data = res.data?.analytics || null;
-      setAnalytics(data);
-      setReport(data?.report || null);
-    } catch (err) {
-      console.error("Error fetching analytics:", err);
-      setError(
-        err?.response?.data?.error?.message ||
-          "⚠️ Failed to generate farm analytics. Please check if the device has telemetry data."
-      );
-    } finally {
-      setLoadingReport(false);
-    }
+    return loadLatestReport(requestSequence, {
+      uid,
+      range: targetRange,
+      update: setReportState,
+      fetch: async (requestUid, requestRange) => {
+        const token =
+          localStorage.getItem("accessToken") || localStorage.getItem("token");
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await axios.get(
+          `${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/products/${encodeURIComponent(requestUid)}/analytics`,
+          { params: { range: requestRange }, headers, withCredentials: true }
+        );
+        return res.data?.analytics;
+      },
+    });
   };
 
   const handleRangeChange = (nextRange) => {
@@ -205,7 +203,7 @@ const AiAssistantPage = () => {
       )}
 
       {/* ── Analytics & Report Results ──────────────── */}
-      {analytics && report && (
+      {activeSnapshot && (
         <div className="ai-results-wrapper" style={{ display: "grid", gap: 20 }}>
           {/* KPI Summary Strip */}
           <div
@@ -349,7 +347,7 @@ const AiAssistantPage = () => {
               </div>
             )}
 
-          <ReportDisplay report={report} uid={selectedProduct} />
+          <ReportDisplay key={activeSnapshot.id} snapshot={activeSnapshot} />
         </div>
       )}
     </div>
