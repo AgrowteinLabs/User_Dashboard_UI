@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
-import { fetchIntervalData } from "../../api/fetchHistoryData";
 import {
   BarChart,
   Bar,
@@ -15,45 +14,17 @@ import {
 import { format, parseISO } from "date-fns";
 import "./AiAssistant.scss";
 
-const SensorInsightsChart = ({ uid, optimalRanges }) => {
+const SensorInsightsChart = ({ rows, optimalRanges, showHourly }) => {
   const [intervalType, setIntervalType] = useState("daily");
-  const [rawHourlyData, setRawHourlyData] = useState([]);
-  const [sensorCharts, setSensorCharts] = useState([]);
-
-  useEffect(() => {
-    const fetchSensorData = async () => {
-      const endDate = new Date();
-      const startDate = new Date();
-      startDate.setDate(endDate.getDate() - 6);
-      const formatDate = (d) => d.toISOString().slice(0, 10);
-
-      try {
-        const data = await fetchIntervalData(
-          uid,
-          formatDate(startDate),
-          formatDate(endDate),
-          60 // hourly base
-        );
-        setRawHourlyData(data);
-      } catch (err) {
-        console.error("Fetch error:", err);
-      }
-    };
-
-    fetchSensorData();
-  }, [uid]);
-
-  useEffect(() => {
-    if (!rawHourlyData.length) return;
-
+  const sensorCharts = useMemo(() => {
     const grouped = {};
 
-    rawHourlyData.forEach(({ timestamp, data }) => {
+    rows.forEach(({ timestamp, data }) => {
       const date = timestamp.split("T")[0];
       const time = timestamp.split("T")[1]?.slice(0, 5);
 
-      Object.entries(data).forEach(([sensor, value]) => {
-        if (!optimalRanges[sensor]) return;
+      Object.entries(data ?? {}).forEach(([sensor, value]) => {
+        if (!optimalRanges?.[sensor]) return;
         const numVal = typeof value === "number" ? value : parseFloat(value);
         if (!Number.isFinite(numVal)) return;
 
@@ -113,8 +84,8 @@ const SensorInsightsChart = ({ uid, optimalRanges }) => {
       };
     });
 
-    setSensorCharts(processed);
-  }, [intervalType, rawHourlyData, optimalRanges]);
+    return processed;
+  }, [intervalType, rows, optimalRanges]);
 
   const getBarColor = (status) => {
     if (status === "Below") return "#f87171";
@@ -124,7 +95,8 @@ const SensorInsightsChart = ({ uid, optimalRanges }) => {
 
   return (
     <div className="sensor-insight-wrapper">
-      <div className="interval-toggle">
+      {sensorCharts.length === 0 && <p>No chart data for this period.</p>}
+      {showHourly && sensorCharts.length > 0 && <div className="interval-toggle">
         <button
           className={intervalType === "daily" ? "active" : ""}
           onClick={() => setIntervalType("daily")}
@@ -137,7 +109,7 @@ const SensorInsightsChart = ({ uid, optimalRanges }) => {
         >
           Hourly
         </button>
-      </div>
+      </div>}
 
       {sensorCharts.map(({ sensor, data, optimal }) => (
   <div key={sensor} className="sensor-chart-container" style={{ marginBottom: "2rem" }}>
@@ -198,6 +170,7 @@ const SensorInsightsChart = ({ uid, optimalRanges }) => {
 
           <Bar
             dataKey="value"
+            isAnimationActive={false}
             radius={[6, 6, 0, 0]}
             label={{ position: "top", fontSize: 10, fill: "#666" }}
           >
@@ -232,8 +205,9 @@ const SensorInsightsChart = ({ uid, optimalRanges }) => {
 };
 
 SensorInsightsChart.propTypes = {
-  uid: PropTypes.string.isRequired,
-  optimalRanges: PropTypes.object.isRequired,
+  rows: PropTypes.array.isRequired,
+  showHourly: PropTypes.bool.isRequired,
+  optimalRanges: PropTypes.object,
 };
 
 export default SensorInsightsChart;
