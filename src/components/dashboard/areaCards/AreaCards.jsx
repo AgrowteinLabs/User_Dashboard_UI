@@ -27,6 +27,8 @@ import FarmWeatherCard from "../../farmWeather/FarmWeatherCard";
 import { handleBoundaryWheel } from "../../../utils/scrollHelper";
 import "./AreaCards.scss";
 
+const controlKey = (control) => String(control._id ?? control.pin);
+
 const AreaCards = ({ expanded, setExpanded }) => {
   const {
     products,
@@ -67,7 +69,7 @@ const AreaCards = ({ expanded, setExpanded }) => {
     );
     if (!ctrl) return;
 
-    const controlId = ctrl.controlId;
+    const controlId = controlKey(ctrl);
     const localVer = controlVersionsRef.current[controlId] ?? 0;
     const incomingVer =
       typeof feedback.stateVersion === "number"
@@ -153,20 +155,20 @@ const AreaCards = ({ expanded, setExpanded }) => {
       selectedProduct.controls.forEach((c) => {
         const thresh = c.threshHold !== undefined && c.threshHold !== null ? Number(c.threshHold) : 0;
         const off = c.offset !== undefined && c.offset !== null ? Number(c.offset) : (c.min ?? 0);
-        initThresh[c.controlId] = isNaN(thresh) ? 0 : thresh;
-        initOffsets[c.controlId] = isNaN(off) ? (c.min ?? 0) : off;
-        initOriginals[c.controlId] = { threshold: initThresh[c.controlId], offset: initOffsets[c.controlId] };
+        initThresh[controlKey(c)] = isNaN(thresh) ? 0 : thresh;
+        initOffsets[controlKey(c)] = isNaN(off) ? (c.min ?? 0) : off;
+        initOriginals[controlKey(c)] = { threshold: initThresh[controlKey(c)], offset: initOffsets[controlKey(c)] };
       });
       setThresholds(initThresh);
       setOffsets(initOffsets);
       setControlStates((prev) => {
         const next = { ...prev };
         selectedProduct.controls.forEach((c) => {
-          const currentVer = controlVersionsRef.current[c.controlId] ?? -1;
+          const currentVer = controlVersionsRef.current[controlKey(c)] ?? -1;
           const incomingVer = typeof c.stateVersion === "number" ? c.stateVersion : 0;
           if (incomingVer >= currentVer) {
-            controlVersionsRef.current[c.controlId] = incomingVer;
-            next[c.controlId] = (c.state || "OFF").toUpperCase();
+            controlVersionsRef.current[controlKey(c)] = incomingVer;
+            next[controlKey(c)] = (c.state || "OFF").toUpperCase();
           }
         });
         return next;
@@ -180,7 +182,7 @@ const AreaCards = ({ expanded, setExpanded }) => {
       (c) => String(c.pin).trim().toUpperCase() === String(pin).trim().toUpperCase()
     );
     if (ctrl) {
-      setControlStates((prev) => ({ ...prev, [ctrl.controlId]: newState.toUpperCase() }));
+      setControlStates((prev) => ({ ...prev, [controlKey(ctrl)]: newState.toUpperCase() }));
     }
   }, [selectedProduct]);
 
@@ -205,7 +207,9 @@ const AreaCards = ({ expanded, setExpanded }) => {
     setOffsets((prev) => ({ ...prev, [controlId]: formatted }));
   };
 
-  const handleSaveThreshold = (controlId, pin) => {
+  const handleSaveThreshold = (control) => {
+    const { pin } = control;
+    const controlId = controlKey(control);
     const threshold = Number(thresholds[controlId]) || 0;
     const offset = Number(offsets[controlId]) || 0;
     const payload = { command: "SetThreshold", pin, threshold, offset };
@@ -217,48 +221,33 @@ const AreaCards = ({ expanded, setExpanded }) => {
       async () => {
         Swal.close();
 
-        const feedbackPayload = {
-          uid: String(selectedProductUid),
-          pin: String(pin),
-          controlId: String(controlId),
-          value: String(threshold),
-          mode: "threshold"
-        };
-
-        const res = await fetch(`${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/command/control/save`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(feedbackPayload),
-        });
-        await parseApiResponse(res);
-
-        const offsetPayload = {
-          uid: String(selectedProductUid),
-          pin: String(pin),
-          controlId: String(controlId),
-          value: String(offset),
-          mode: "offset"
-        };
-
-        const offsetRes = await fetch(`${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/command/control/save`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(offsetPayload),
-        });
-        await parseApiResponse(offsetRes);
-
-        await refetchProducts();
-
-        // Update the saved baseline so the button goes back to disabled
-        originalConfigRef.current[controlId] = { threshold, offset };
-
-        window.dispatchEvent(
-          new CustomEvent("thresholds-updated", { detail: { uid: selectedProductUid } })
-        );
-
-        Swal.fire("✅ Success", "Configuration saved successfully", "success");
+        try {
+          const response = await fetch(`${import.meta.env.VITE_REACT_APP_API_URL}/api/v1/command/control/save`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              uid: String(selectedProductUid),
+              pin,
+              controlId: control.controlId || undefined,
+              controlSubdocumentId: control._id || undefined,
+              value: String(threshold),
+              offset,
+              mode: "threshold",
+            }),
+          });
+          if (!response.ok) {
+            const result = await parseApiResponse(response);
+            throw new Error(result?.error?.message || result?.message || "Could not save configuration.");
+          }
+          await refetchProducts();
+          originalConfigRef.current[controlId] = { threshold, offset };
+          window.dispatchEvent(new CustomEvent("thresholds-updated", { detail: { uid: selectedProductUid } }));
+          Swal.fire("Success", "Configuration saved successfully", "success");
+        } catch (error) {
+          await refetchProducts().catch(console.warn);
+          Swal.fire("Save failed", error.message, "error");
+        }
       },
       () => {
         Swal.close();
@@ -267,7 +256,9 @@ const AreaCards = ({ expanded, setExpanded }) => {
     );
   };
 
-  const handleTogglePower = (controlId, pin, currentState) => {
+  const handleTogglePower = (control, currentState) => {
+    const { pin } = control;
+    const controlId = controlKey(control);
     if (pendingControls[controlId]) return;
 
     const newState = currentState === "ON" ? "OFF" : "ON";
@@ -302,7 +293,8 @@ const AreaCards = ({ expanded, setExpanded }) => {
           const feedbackPayload = {
             uid: String(selectedProductUid),
             pin: String(pin),
-            controlId: String(controlId),
+            controlId: control.controlId || undefined,
+            controlSubdocumentId: control._id || undefined,
             value: String(newState),
             mode: "state",
           };
@@ -573,7 +565,7 @@ const AreaCards = ({ expanded, setExpanded }) => {
             ) : (
               <div className="controls-grid">
                 {controls.map((control) => (
-                  <div className="control-card" key={control.controlId}>
+                  <div className="control-card" key={controlKey(control)}>
                     <div className="control-header-box">
                       <span className="control-title">
                         {control.name}
@@ -582,22 +574,22 @@ const AreaCards = ({ expanded, setExpanded }) => {
 
                     {/* Power Button - In Manual Mode OR for Manual-Only Controls */}
                     {(productDetails?.mode === "manual" || (productDetails?.mode === "automate" && !control.supportsAuto)) && (
-                      <div className={`control-power-box ${pendingControls[control.controlId] ? "pending" : ""} ${controlStates[control.controlId] === "ON" ? 'state-on' : 'state-off'}`}>
+                      <div className={`control-power-box ${pendingControls[controlKey(control)] ? "pending" : ""} ${controlStates[controlKey(control)] === "ON" ? 'state-on' : 'state-off'}`}>
                         <div className="state-info">
                           <span className="state-label">Status</span>
                           <span className="state-text">
-                            {pendingControls[control.controlId]
+                            {pendingControls[controlKey(control)]
                               ? "SYNCING..."
-                              : (controlStates[control.controlId] || 'N/A')}
+                              : (controlStates[controlKey(control)] || 'N/A')}
                           </span>
                         </div>
-                        <Tooltip title={pendingControls[control.controlId] ? "Waiting for device confirmation..." : !controlStates[control.controlId] ? "No state data" : ""}>
+                        <Tooltip title={pendingControls[controlKey(control)] ? "Waiting for device confirmation..." : !controlStates[controlKey(control)] ? "No state data" : ""}>
                           <span>
                             <Button
                               onClick={() =>
-                                handleTogglePower(control.controlId, control.pin, controlStates[control.controlId])
+                                handleTogglePower(control, controlStates[controlKey(control)])
                               }
-                              disabled={!controlStates[control.controlId] || pendingControls[control.controlId]}
+                              disabled={!controlStates[controlKey(control)] || pendingControls[controlKey(control)]}
                               sx={{
                                 minWidth: 110,
                                 fontWeight: 800,
@@ -606,11 +598,11 @@ const AreaCards = ({ expanded, setExpanded }) => {
                                 textTransform: "none",
                                 fontSize: "0.82rem",
                                 py: 0.7,
-                                ...(pendingControls[control.controlId] ? {
+                                ...(pendingControls[controlKey(control)] ? {
                                   border: "1px solid rgba(245, 158, 11, 0.4) !important",
                                   color: "#f59e0b !important",
                                   background: "rgba(245, 158, 11, 0.1) !important",
-                                } : controlStates[control.controlId] === "ON" ? {
+                                } : controlStates[controlKey(control)] === "ON" ? {
                                   background: "var(--color-success) !important",
                                   backgroundColor: "var(--color-success) !important",
                                   color: "#050a15 !important",
@@ -628,12 +620,12 @@ const AreaCards = ({ expanded, setExpanded }) => {
                                 })
                               }}
                             >
-                              {pendingControls[control.controlId] ? (
+                              {pendingControls[controlKey(control)] ? (
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                   <CircularProgress size={14} color="inherit" />
                                   <span>Syncing...</span>
                                 </span>
-                              ) : controlStates[control.controlId] === "ON" ? (
+                              ) : controlStates[controlKey(control)] === "ON" ? (
                                 "⚡ Turn OFF"
                               ) : (
                                 "🔌 Turn ON"
@@ -676,37 +668,37 @@ const AreaCards = ({ expanded, setExpanded }) => {
                           <div className="slider-row">
                             <Slider
                               value={
-                                thresholds[control.controlId] !== undefined && thresholds[control.controlId] !== ""
-                                  ? Number(thresholds[control.controlId]) || 0
+                                thresholds[controlKey(control)] !== undefined && thresholds[controlKey(control)] !== ""
+                                  ? Number(thresholds[controlKey(control)]) || 0
                                   : Number(control.min ?? 0)
                               }
                               min={Number(control.min ?? 0)}
                               max={Number(control.max ?? 100)}
                               step={0.1}
                               valueLabelDisplay="auto"
-                              onChange={(_, val) => handleThresholdChange(control.controlId, val)}
+                              onChange={(_, val) => handleThresholdChange(controlKey(control), val)}
                             />
                             <TextField
                               type="number"
-                              value={thresholds[control.controlId] ?? 0}
+                              value={thresholds[controlKey(control)] ?? 0}
                               onChange={(e) => {
                                 const rawValue = e.target.value;
                                 if (rawValue === '') {
-                                  handleThresholdChange(control.controlId, '');
+                                  handleThresholdChange(controlKey(control), '');
                                 } else {
                                   const parsed = parseFloat(rawValue);
                                   if (!isNaN(parsed)) {
-                                    handleThresholdChange(control.controlId, rawValue);
+                                    handleThresholdChange(controlKey(control), rawValue);
                                   }
                                 }
                               }}
                               onBlur={(e) => {
                                 const rawValue = String(e.target.value).trim();
                                 if (rawValue === '' || isNaN(Number(rawValue))) {
-                                  handleThresholdChange(control.controlId, Number(control.min ?? 0));
+                                  handleThresholdChange(controlKey(control), Number(control.min ?? 0));
                                 } else {
                                   const parsed = parseFloat(rawValue);
-                                  handleThresholdChange(control.controlId, parsed);
+                                  handleThresholdChange(controlKey(control), parsed);
                                 }
                               }}
                               size="small"
@@ -724,37 +716,37 @@ const AreaCards = ({ expanded, setExpanded }) => {
                           <div className="slider-row">
                             <Slider
                               value={
-                                offsets[control.controlId] !== undefined && offsets[control.controlId] !== ""
-                                  ? Number(offsets[control.controlId]) || 0
+                                offsets[controlKey(control)] !== undefined && offsets[controlKey(control)] !== ""
+                                  ? Number(offsets[controlKey(control)]) || 0
                                   : Number(control.min ?? 0)
                               }
                               min={Number(control.min ?? 0)}
                               max={Number(control.max ?? 100)}
                               step={0.1}
                               valueLabelDisplay="auto"
-                              onChange={(_, val) => handleOffsetChange(control.controlId, val)}
+                              onChange={(_, val) => handleOffsetChange(controlKey(control), val)}
                             />
                             <TextField
                               type="number"
-                              value={offsets[control.controlId] ?? (control.min ?? 0)}
+                              value={offsets[controlKey(control)] ?? (control.min ?? 0)}
                               onChange={(e) => {
                                 const rawValue = e.target.value;
                                 if (rawValue === '') {
-                                  handleOffsetChange(control.controlId, '');
+                                  handleOffsetChange(controlKey(control), '');
                                 } else {
                                   const parsed = parseFloat(rawValue);
                                   if (!isNaN(parsed)) {
-                                    handleOffsetChange(control.controlId, rawValue);
+                                    handleOffsetChange(controlKey(control), rawValue);
                                   }
                                 }
                               }}
                               onBlur={(e) => {
                                 const rawValue = String(e.target.value).trim();
                                 if (rawValue === '' || isNaN(Number(rawValue))) {
-                                  handleOffsetChange(control.controlId, Number(control.min ?? 0));
+                                  handleOffsetChange(controlKey(control), Number(control.min ?? 0));
                                 } else {
                                   const parsed = parseFloat(rawValue);
-                                  handleOffsetChange(control.controlId, parsed);
+                                  handleOffsetChange(controlKey(control), parsed);
                                 }
                               }}
                               size="small"
@@ -770,8 +762,8 @@ const AreaCards = ({ expanded, setExpanded }) => {
                           color="primary"
                           fullWidth
                           size="large"
-                          disabled={!isDirty(control.controlId)}
-                          onClick={() => handleSaveThreshold(control.controlId, control.pin)}
+                          disabled={!isDirty(controlKey(control))}
+                          onClick={() => handleSaveThreshold(control)}
                           sx={{
                             py: 1.2,
                             fontWeight: 800,
@@ -779,28 +771,28 @@ const AreaCards = ({ expanded, setExpanded }) => {
                             fontFamily: "var(--font-family-jakarta)",
                             textTransform: "none",
                             transition: "all 0.25s ease",
-                            background: isDirty(control.controlId)
+                            background: isDirty(controlKey(control))
                               ? "linear-gradient(135deg, var(--primary-emerald) 0%, #00b880 100%) !important"
                               : "rgba(255,255,255,0.04) !important",
-                            color: isDirty(control.controlId)
+                            color: isDirty(controlKey(control))
                               ? "#060b13 !important"
                               : "var(--text-muted) !important",
-                            boxShadow: isDirty(control.controlId)
+                            boxShadow: isDirty(controlKey(control))
                               ? "0 4px 12px rgba(0, 242, 155, 0.15) !important"
                               : "none !important",
-                            border: isDirty(control.controlId)
+                            border: isDirty(controlKey(control))
                               ? "none"
                               : "1px solid var(--card-border) !important",
-                            "&:hover": isDirty(control.controlId) ? {
+                            "&:hover": isDirty(controlKey(control)) ? {
                               background: "linear-gradient(135deg, var(--secondary-teal) 0%, var(--primary-emerald) 100%) !important",
                               boxShadow: "0 6px 16px rgba(0, 242, 155, 0.25) !important"
                             } : {},
                             "body.light-mode &": {
-                              color: isDirty(control.controlId) ? "white !important" : "var(--text-muted) !important"
+                              color: isDirty(controlKey(control)) ? "white !important" : "var(--text-muted) !important"
                             }
                           }}
                         >
-                          {isDirty(control.controlId) ? "Save Configuration" : "No Changes"}
+                          {isDirty(controlKey(control)) ? "Save Configuration" : "No Changes"}
                         </Button>
                       </div>
                     )}
